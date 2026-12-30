@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <title>PDFPro Editor</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#0b2154">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
 :root{--bg:#e6e9ee;--bar:#fff;--ink:#17202e;--line:#c8ced8;--accent:#1d5bd8;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -126,7 +129,7 @@ async function show(){
 // one [font, shape] per letter: the PDF's own font first, a look-alike if it lacks the letter
 function pieces(m,text){
   const px=m.size*4,other=`${px}px ${m.font||'Helvetica,Arial,sans-serif'}`;
-  return [...text].map(ch=>m.map&&m.map[ch]!==undefined?[`${px}px "${m.face}"`,m.map[ch]]:[other,ch]);
+  return [...text].map(ch=>ch!==' '&&m.map&&m.map[ch]!==undefined?[`${px}px "${m.face}"`,m.map[ch]]:[other,ch]);
 }
 const measure=document.createElement('canvas').getContext('2d');
 const advance=(m,text)=>pieces(m,text).reduce((w,[f,ch])=>(measure.font=f,w+measure.measureText(ch).width),0)*(m.sx||1);
