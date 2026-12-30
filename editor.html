@@ -25,13 +25,15 @@ canvas{max-width:100%;background:#fff;box-shadow:0 2px 12px #0004}
 .top a{color:inherit;text-decoration:none;padding:8px}
 .pager{justify-content:center}
 body{padding-bottom:200px}
-#stage{overflow:auto}canvas{display:block;margin:auto}
+#stage{overflow:auto;position:relative}
+#inline{position:absolute;z-index:1;background:#fff;color:#000;border:2px solid var(--accent);border-radius:4px;padding:2px 4px;min-width:120px;max-width:96%}canvas{display:block;margin:auto}
 .dock{position:fixed;bottom:0;left:0;right:0;z-index:3;background:var(--bar);border-top:1px solid var(--line);border-radius:18px 18px 0 0;padding:4px 6px env(safe-area-inset-bottom,0px)}
 .row{display:flex;gap:6px;overflow-x:auto;padding:5px 2px;align-items:center}
 .row>*{flex:none}.row input[type=text]{flex:1}
 .row button{border-radius:12px;min-height:44px}
 .tabs button{flex:1;border:0;background:none;font-weight:600;border-radius:0}
 .tabs button[aria-selected=true]{color:var(--accent);box-shadow:inset 0 -3px var(--accent)}
+#inline{opacity:0;pointer-events:none;font-size:16px;height:24px;width:40px;padding:0}
 </style>
 </head>
 <body>
@@ -53,7 +55,7 @@ body{padding-bottom:200px}
 <select id="size" aria-label="Text size" data-for="text"><option>10</option><option>12</option><option selected>14</option><option>18</option><option>24</option></select>
 <input type="text" id="text" placeholder="Type here, then tap the page" aria-label="Text to place" data-for="text erase">
 </div>
-<div class="row" data-cat="Text"><button data-t="move" aria-pressed="true">Scroll</button><button data-t="text">Add text</button><button data-t="erase">Delete text</button><button data-t="white">Cover</button></div>
+<div class="row" data-cat="Text"><button data-t="move" aria-pressed="true">Scroll</button><button data-t="edit">Edit text</button><button data-t="text">Add text</button><button data-t="erase">Delete text</button><button data-t="white">Cover</button></div>
 <div class="row" data-cat="Annotate" hidden><button data-t="move">Scroll</button><button data-t="hi">Highlight</button><button data-t="ul">Underline</button><button data-t="strike">Strikethrough</button><button data-t="pen">Draw</button></div>
 <div class="row" data-cat="Sign" hidden><button data-t="move">Scroll</button><button data-t="pen">Draw signature</button></div>
 <div class="row" data-cat="Pages" hidden><label class="file">Merge PDF<input type="file" id="add" accept="application/pdf" multiple></label><button id="rot">Rotate</button><button id="dup">Duplicate</button><button id="up">Move earlier</button><button id="down">Move later</button><button id="del">Delete page</button></div>
@@ -94,7 +96,7 @@ async function load(files,replace){
     if(fresh&&!await ask('consume',{p_metric:'edit_session'})){upgrade('You have used today’s free editing sessions.');return}
   }catch(e){say('Could not check your plan. Check your connection and retry.');return}
   if(fresh){pages=added;cur=0;hist=[];future=[];name=files[0].name.replace(/\.pdf$/i,'')+'-edited.pdf'}else pages.push(...added);
-  say('Choose a tool, then touch the page.');show();
+  pick('edit');say('Tap any word to change it.');show();
 }
 $('open').onchange=e=>{load([...e.target.files],true);e.target.value=''};
 $('add').onchange=e=>{load([...e.target.files],false);e.target.value=''};
@@ -109,12 +111,31 @@ async function show(){
   const off=document.createElement('canvas');off.width=v.width;off.height=v.height;
   await pg.p.render({canvasContext:off.getContext('2d'),viewport:v}).promise;
   if(n!==job)return;
-  base=off;vp=v;c.width=off.width;c.height=off.height;paint();
+  if(!pg.content){
+    pg.content=await pg.p.getTextContent();pg.maps={};
+    const ops=await pg.p.getOperatorList();let f;
+    ops.fnArray.forEach((fn,i)=>{
+      const a=ops.argsArray[i];
+      if(fn===pdfjsLib.OPS.setFont)f=pg.maps[a[0]]||=Object.create(null);
+      else if(fn===pdfjsLib.OPS.showText&&f)for(const q of a[0])if(q&&q.unicode)f[q.unicode]=q.fontChar;
+    });
+  }
+  if(n!==job)return;
+  editing?.finish(false);base=off;vp=v;c.width=off.width;c.height=off.height;paint();
 }
+// one [font, shape] per letter: the PDF's own font first, a look-alike if it lacks the letter
+function pieces(m,text){
+  const px=m.size*4,other=`${px}px ${m.font||'Helvetica,Arial,sans-serif'}`;
+  return [...text].map(ch=>m.map&&m.map[ch]!==undefined?[`${px}px "${m.face}"`,m.map[ch]]:[other,ch]);
+}
+const measure=document.createElement('canvas').getContext('2d');
+const advance=(m,text)=>pieces(m,text).reduce((w,[f,ch])=>(measure.font=f,w+measure.measureText(ch).width),0)*(m.sx||1);
 function textImage(m){
-  const t=document.createElement('canvas'),x=t.getContext('2d'),font=`${m.size*4}px Helvetica,Arial,sans-serif`;
-  x.font=font;t.width=Math.ceil(x.measureText(m.text).width)+8;t.height=Math.ceil(m.size*5.6);
-  x.font=font;x.fillStyle=m.color;x.fillText(m.text,0,m.size*4.2);return t;
+  const t=document.createElement('canvas'),x=t.getContext('2d');
+  t.width=Math.ceil(advance(m,m.text))+8;t.height=Math.ceil(m.size*5.6);
+  x.fillStyle=m.color;x.scale(m.sx||1,1);let at=0;
+  for(const [f,ch] of pieces(m,m.text)){x.font=f;x.fillText(ch,at,m.size*4.2);at+=x.measureText(ch).width}
+  return t;
 }
 function drawMarks(g,vp,rot,marks){
   const s=vp.scale;
@@ -126,7 +147,7 @@ function drawMarks(g,vp,rot,marks){
       g.drawImage(t,0,-t.height/4*s,t.width/4*s,t.height/4*s);
     }else{
       g.beginPath();m.pts.forEach((p,i)=>g[i?'lineTo':'moveTo'](...vp.convertToViewportPoint(...p)));
-      if(m.type==='erase'){g.fillStyle='#fff';g.fill()}
+      if(m.type==='erase'){g.fillStyle=m.bg||'#fff';g.fill()}
       else{g.strokeStyle=m.color;g.lineWidth=m.width*s;g.globalAlpha=m.alpha;g.lineCap=g.lineJoin='round';g.stroke()}
     }
     g.restore();
@@ -160,7 +181,7 @@ async function erase(at){
 const point=e=>{const r=c.getBoundingClientRect();return vp.convertToPdfPoint((e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height)};
 function commit(m){const pg=pages[cur];hist.push([pg,pg.marks.slice()]);future=[];pg.marks.push(m);paint()}
 c.onpointerdown=async e=>{
-  if(!vp||tool==='move')return;
+  if(!vp||tool==='move'||tool==='edit')return;
   if(tool==='text'){
     const text=$('text').value.trim();
     if(!text){say('Type your text in the box first.');return}
@@ -174,10 +195,97 @@ c.onpointerdown=async e=>{
   const set={pen:[$('color').value,1.8,1],hi:['#ffe100',14,.4],white:['#ffffff',16,1],ul:[$('color').value,1.5,1],strike:[$('color').value,1.5,1]}[tool];
   startY=e.clientY;const p=point(e);live={type:'line',color:set[0],width:set[1],alpha:set[2],pts:[p,p]};paint();
 };
+// Edit text: tap words on the page, type over them, press Done
+function lineAt([x,y]){
+  const all=pages[cur].content.items.filter(i=>i.str.trim()&&!i.transform[1]);
+  const hit=all.find(i=>x>=i.transform[4]&&x<=i.transform[4]+i.width&&y>=i.transform[5]-i.height*.3&&y<=i.transform[5]+i.height);
+  if(!hit)return;
+  const h=hit.height,end=i=>i.transform[4]+i.width;
+  const row=all.filter(i=>Math.abs(i.transform[5]-hit.transform[5])<h*.2&&Math.abs(i.height-h)<h*.2).sort((a,b)=>a.transform[4]-b.transform[4]);
+  let parts=[];
+  for(const i of row){
+    if(parts.length&&i.transform[4]-end(parts.at(-1))>h){if(parts.includes(hit))break;parts=[]}
+    parts.push(i);
+  }
+  const text=parts.map((i,n)=>(n&&i.transform[4]-end(parts[n-1])>h*.2?' ':'')+i.str).join('').replace(/ +/g,' ').trim();
+  const l=parts[0].transform[4],b=hit.transform[5];
+  return {text,l,b,h,r:end(parts.at(-1)),face:hit.fontName,map:pages[cur].maps[hit.fontName],font:pages[cur].content.styles[hit.fontName]?.fontFamily};
+}
+function colours(box){
+  const q=box.map(p=>vp.convertToViewportPoint(...p)),xs=q.map(p=>p[0]),ys=q.map(p=>p[1]);
+  const x=Math.max(0,Math.floor(Math.min(...xs))),y=Math.max(0,Math.floor(Math.min(...ys)));
+  const d=base.getContext('2d').getImageData(x,y,Math.max(1,Math.ceil(Math.max(...xs))-x),Math.max(1,Math.ceil(Math.max(...ys))-y)).data;
+  const hex=i=>'#'+[0,1,2].map(k=>d[i+k].toString(16).padStart(2,'0')).join('');
+  let ink=0,far=0;
+  for(let i=0;i<d.length;i+=4){const n=Math.abs(d[i]-d[0])+Math.abs(d[i+1]-d[1])+Math.abs(d[i+2]-d[2]);if(n>far){far=n;ink=i}}
+  return {bg:hex(0),ink:far?hex(ink):'#000000'};
+}
+let editing=null;
+// character position under a tap
+const indexAt=(m,x)=>{let i=0;const n=[...m.text].length;while(i<n&&m.at[0]+(advance(m,[...m.text].slice(0,i).join(''))+advance(m,[...m.text].slice(0,i+1).join('')))/8<x)i++;return [...m.text].slice(0,i).join('').length};
+function editAt(at){
+  const pg=pages[cur],[x,y]=at;
+  if(editing){
+    const m=editing.mark;
+    if(x>=m.at[0]-4&&x<=m.at[0]+advance(m,m.text)/4+8&&y>=m.at[1]-m.size*.4&&y<=m.at[1]+m.size*1.1){
+      const i=indexAt(m,x);editing.box.focus();editing.box.setSelectionRange(i,i);editing.draw();
+    }else editing.finish(true);
+    return;
+  }
+  const own=pg.marks.findLast(m=>m.type==='text'&&!m.angle&&x>=m.at[0]&&x<=m.at[0]+textImage(m).width/4&&y>=m.at[1]-m.size*.3&&y<=m.at[1]+m.size);
+  const old=own?null:lineAt(at);
+  if(!own&&!old){say('No editable text there. Scanned pages and pictures can’t be edited this way.');return}
+  let mark,cover=null;
+  if(own)mark={...own};
+  else{
+    const l=old.l-1,b=old.b-old.h*.25,r=old.r+1,t=old.b+old.h,area=[[l,b],[r,b],[r,t],[l,t]],col=colours(area);
+    cover={type:'erase',pts:area,bg:col.bg};
+    mark={type:'text',text:old.text,at:[old.l,old.b],size:old.h,color:col.ink,face:old.face,map:old.map,font:old.font,angle:0};
+    const w=advance(mark,mark.text)/4;mark.sx=Math.min(1.2,Math.max(.8,(old.r-old.l)/w||1));
+  }
+  const was=mark.text,[vx,vy]=vp.convertToViewportPoint(...mark.at),k=c.clientWidth/c.width;
+  const box=document.createElement('input');box.id='inline';box.value=was;box.enterKeyHint='done';box.autocomplete='off';
+  box.style.left=c.offsetLeft+vx*k+'px';box.style.top=c.offsetTop+vy*k-20+'px';
+  const draw=()=>{
+    mark.text=box.value;
+    g.drawImage(base,0,0);
+    drawMarks(g,vp,pg.rot,[...pg.marks.filter(m=>m!==own),...(cover?[cover]:[]),mark]);
+    const px=n=>vp.convertToViewportPoint(mark.at[0]+advance(mark,box.value.slice(0,n))/4,mark.at[1]);
+    const [a,ay]=px(box.selectionStart),[z]=px(box.selectionEnd),h=mark.size*vp.scale;
+    g.fillStyle=a===z?'#1d5bd8':'#1d5bd855';g.fillRect(a,ay-h*.85,Math.max(2,z-a),h*1.1);
+  };
+  const finish=async keep=>{
+    if(!editing)return;editing=null;
+    const text=box.value.trim();box.remove();
+    if(!keep||text===was||pages[cur]!==pg){if(pages[cur]===pg)paint();return}
+    if(cover&&text){
+      const n=pages.reduce((t,p)=>t+p.marks.filter(m=>m.type==='text').length,0);
+      try{if(!await within('text_insert',n+1)){paint();upgrade('You have reached the free text limit for this document.');return}}
+      catch(e){paint();say('Could not check your plan. Try again.');return}
+    }
+    mark.text=text;
+    hist.push([pg,pg.marks.slice()]);future=[];
+    if(own)pg.marks=pg.marks.flatMap(m=>m!==own?[m]:text?[mark]:[]);
+    else pg.marks.push(cover,...(text?[mark]:[]));
+    paint();say('Text changed. Tap Undo to bring back the old words.');
+  };
+  editing={mark,box,draw,finish};
+  $('stage').append(box);box.focus();
+  // select the tapped word, so typing replaces it
+  const i=indexAt(mark,x),from=was.lastIndexOf(' ',i-1)+1,to=was.indexOf(' ',from);
+  box.setSelectionRange(from,to<0?was.length:to);
+  box.oninput=box.onkeyup=draw;
+  box.onkeydown=e=>{if(e.key==='Enter')finish(true);if(e.key==='Escape')finish(false)};
+  box.onblur=()=>finish(true);
+  draw();
+}
+c.onmousedown=e=>{if(editing)e.preventDefault()};
+c.onclick=e=>{if(vp&&tool==='edit')editAt(point(e))};
 c.onpointermove=e=>{if(!live)return;if(tool==='ul'||tool==='strike')live.pts[1]=point({clientX:e.clientX,clientY:startY});else live.pts.push(point(e));paint()};
 c.onpointerup=c.onpointercancel=()=>{if(live){const m=live;live=null;commit(m)}};
 function pick(t){
-  tool=t;c.style.touchAction=t==='move'?'auto':'none';
+  tool=t;c.style.touchAction=t==='move'||t==='edit'?'auto':'none';
+  if(t==='edit')say('Tap the words you want to change.');
   document.querySelectorAll('[data-t]').forEach(x=>x.setAttribute('aria-pressed',x.dataset.t===t));
   let any=false;
   document.querySelectorAll('[data-for]').forEach(x=>{x.hidden=!x.dataset.for.split(' ').includes(t);any=any||!x.hidden});
