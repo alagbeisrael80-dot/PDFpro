@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PDFPro</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#fff;--ink:#0b2154;--line:#d5ddef;--blue:#1d5bd8;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1630;--ink:#e6ecfb;--line:#2b3a63;--blue:#4c82f0;color-scheme:dark}}
+body{margin:0 auto;max-width:420px;padding:24px;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+input,button{box-sizing:border-box;width:100%;font:inherit;padding:13px;margin:6px 0;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+button.main{background:var(--blue);border-color:var(--blue);color:#fff}
+li{display:flex;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}
+ul{padding:0}
+</style>
+</head>
+<body>
+<h1>PDFPro</h1>
+<p>Your Documents. Your Control.</p>
+
+<form id="auth" hidden>
+  <input id="email" type="email" placeholder="Email" autocomplete="email" required>
+  <input id="password" type="password" placeholder="Password (8 or more characters)" minlength="8" autocomplete="current-password" required>
+  <button class="main" value="in">Log in</button>
+  <button value="up">Create free account</button>
+</form>
+
+<section id="dash" hidden>
+  <p id="who"></p>
+  <h2 id="plan"></h2>
+  <ul id="uses"></ul>
+  <button id="out">Log out</button>
+</section>
+
+<p id="msg" role="status">Loading…</p>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient(
+  'https://usqhvcqkzuxehvdfklqo.supabase.co',
+  'sb_publishable_Xj-dVr1QOuEZVPK8pgrcxA_54pdMaEn'
+);
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t;
+const names = {edit_session:'Editing sessions', conversion:'Conversions', compression:'Compressions',
+  split:'Splits', signature_placement:'Signature placements', ai_rewrite:'AI rewrites', ai_summary:'AI summaries'};
+
+async function render(session) {
+  $('auth').hidden = !!session;
+  $('dash').hidden = !session;
+  if (!session) { say(''); return; }
+  const id = session.user.id;
+  const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Africa/Lagos'}).format(new Date());
+  const [me, limits, used] = await Promise.all([
+    db.from('profiles').select('pro_until').eq('id', id).single(),
+    db.from('plan_limits').select('*').eq('daily', true),
+    db.from('usage').select('metric,used').eq('user_id', id).eq('day', today)
+  ]);
+  const error = me.error || limits.error || used.error;
+  if (error) { say('Could not load your account: ' + error.message); return; }
+  const pro = new Date(me.data.pro_until) > new Date();
+  $('who').textContent = session.user.email;
+  $('plan').textContent = pro ? 'Pro plan' : 'Free plan: uses left today';
+  $('uses').replaceChildren(...limits.data.map(l => {
+    const limit = pro ? l.pro_limit : l.free_limit;
+    const n = used.data.find(u => u.metric === l.metric)?.used || 0;
+    const li = document.createElement('li');
+    const a = document.createElement('span'), b = document.createElement('b');
+    a.textContent = names[l.metric] || l.metric;
+    b.textContent = limit === null ? 'Unlimited' : Math.max(0, limit - n) + ' of ' + limit;
+    li.append(a, b);
+    return li;
+  }));
+  say('');
+}
+
+$('auth').onsubmit = async e => {
+  e.preventDefault();
+  const creds = {email: $('email').value.trim(), password: $('password').value};
+  say('Please wait…');
+  if (e.submitter?.value === 'up') {
+    const {data, error} = await db.auth.signUp({...creds, options:{emailRedirectTo: location.origin + location.pathname}});
+    say(error ? error.message : data.session ? '' : 'Check your email and tap the link to confirm your account.');
+  } else {
+    const {error} = await db.auth.signInWithPassword(creds);
+    if (error) say(error.message);
+  }
+};
+$('out').onclick = () => db.auth.signOut();
+// setTimeout avoids calling the database from inside the auth callback
+db.auth.onAuthStateChange((event, session) => setTimeout(() => render(session), 0));
+</script>
+</body>
+</html>
