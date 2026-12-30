@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PDFPro Editor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#e6e9ee;--bar:#fff;--ink:#17202e;--line:#c8ced8;--accent:#2747c7;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#12161d;--bar:#1d232d;--ink:#e8ecf3;--line:#39414f;--accent:#8ea4ff;--on:#10152a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#12161d;--bar:#1d232d;--ink:#e8ecf3;--line:#39414f;--accent:#8ea4ff;--on:#10152a;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+.bar{background:var(--bar);border-bottom:1px solid var(--line);padding:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button,.file,input[type=text],select{font:inherit;color:var(--ink);background:var(--bar);border:1px solid var(--line);border-radius:6px;padding:8px 11px}
+button[aria-pressed=true],.main{background:var(--accent);color:var(--on);border-color:var(--accent)}
+button:disabled{opacity:.4}
+.file{cursor:pointer}.file input{position:absolute;opacity:0;width:1px}.file:focus-within{outline:2px solid var(--accent)}
+input[type=text]{flex:1;min-width:150px}
+input[type=color]{width:40px;height:38px;border:0;background:none;padding:0}
+#msg{padding:8px 12px;margin:0;min-height:36px}
+#stage{padding:0 8px 16px;text-align:center}
+canvas{max-width:100%;background:#fff;box-shadow:0 2px 12px #0004}
+</style>
+</head>
+<body>
+<div class="bar">
+<a href="./">‹ Account</a>
+<label class="file main">Open PDF<input type="file" id="open" accept="application/pdf"></label>
+<label class="file">Add PDF<input type="file" id="add" accept="application/pdf" multiple></label>
+<button id="save" class="main">Save PDF</button>
+</div>
+<div class="bar" id="tools">
+<button data-t="move" aria-pressed="true">Scroll</button>
+<button data-t="text">Text</button>
+<button data-t="pen">Draw or sign</button>
+<button data-t="hi">Highlight</button>
+<button data-t="white">Cover</button>
+<input type="color" id="color" value="#10208a" aria-label="Ink colour">
+<select id="size" aria-label="Text size"><option>10</option><option>12</option><option selected>14</option><option>18</option><option>24</option></select>
+<input type="text" id="text" placeholder="Type here, then tap the page" aria-label="Text to place">
+</div>
+<div class="bar">
+<button id="prev" aria-label="Previous page">‹</button><span id="count">No pages</span><button id="next" aria-label="Next page">›</button>
+<button id="undo">Undo</button><button id="rot">Rotate</button><button id="up">Move earlier</button><button id="down">Move later</button><button id="del">Delete page</button>
+</div>
+<p id="msg" role="status">Open a PDF to start. Your file stays on your device.</p>
+<div id="stage"><canvas id="c" width="0" height="0"></canvas></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db=supabase.createClient('https://usqhvcqkzuxehvdfklqo.supabase.co','sb_publishable_Xj-dVr1QOuEZVPK8pgrcxA_54pdMaEn');
+// ask the server; any error counts as "not allowed"
+async function ask(fn,args){const {data,error}=await db.rpc(fn,args);if(error)throw error;return data===true}
+const within=(m,v)=>ask('within_cap',{p_metric:m,p_value:v});
+const upgrade=t=>say(t+' Upgrade to PDFPro Pro for more (coming soon).');
+db.auth.getSession().then(({data})=>{if(!data.session)location.replace('./')});
+const $=id=>document.getElementById(id),c=$('c'),g=c.getContext('2d');
+let pages=[],cur=0,tool='move',hist=[],vp,base=document.createElement('canvas'),live,job=0,name='edited.pdf';
+const say=t=>$('msg').textContent=t;
+async function load(files,replace){
+  const added=[];
+  try{
+    for(const f of files)if(!await within('file_mb',f.size/1048576)){upgrade('That file is over the free size limit.');return}
+  }catch(e){say('Could not check your plan. Log in again and retry.');return}
+  for(const f of files){
+    try{
+      const bytes=new Uint8Array(await f.arrayBuffer());
+      const lib=await PDFLib.PDFDocument.load(bytes);
+      const js=await pdfjsLib.getDocument({data:bytes.slice()}).promise;
+      for(let i=0;i<js.numPages;i++){const p=await js.getPage(i+1);added.push({lib,p,i,rot:p.rotate,marks:[]})}
+    }catch(e){say('Could not open '+f.name+'. It may be password-protected or damaged.');return}
+  }
+  if(!added.length)return;
+  const fresh=replace||!pages.length,total=added.length+(fresh?0:pages.length);
+  try{
+    if(!await within('session_pages',total)){upgrade('That is more pages than the free plan allows.');return}
+    if(!fresh&&!await within('merge_pages',total)){upgrade('That merge is over the free page limit.');return}
+    if(fresh&&!await ask('consume',{p_metric:'edit_session'})){upgrade('You have used today’s free editing sessions.');return}
+  }catch(e){say('Could not check your plan. Check your connection and retry.');return}
+  if(fresh){pages=added;cur=0;hist=[];name=files[0].name.replace(/\.pdf$/i,'')+'-edited.pdf'}else pages.push(...added);
+  say('Choose a tool, then touch the page.');show();
+}
+$('open').onchange=e=>{load([...e.target.files],true);e.target.value=''};
+$('add').onchange=e=>{load([...e.target.files],false);e.target.value=''};
+
+async function show(){
+  const n=++job,pg=pages[cur];
+  $('count').textContent=pg?`Page ${cur+1} of ${pages.length}`:'No pages';
+  vp=null;
+  if(!pg){c.width=c.height=0;return}
+  const one=pg.p.getViewport({scale:1,rotation:pg.rot});
+  const v=pg.p.getViewport({scale:Math.min(900,innerWidth*2)/one.width,rotation:pg.rot});
+  const off=document.createElement('canvas');off.width=v.width;off.height=v.height;
+  await pg.p.render({canvasContext:off.getContext('2d'),viewport:v}).promise;
+  if(n!==job)return;
+  base=off;vp=v;c.width=off.width;c.height=off.height;paint();
+}
+function textImage(m){
+  const t=document.createElement('canvas'),x=t.getContext('2d'),font=`${m.size*4}px Helvetica,Arial,sans-serif`;
+  x.font=font;t.width=Math.ceil(x.measureText(m.text).width)+8;t.height=Math.ceil(m.size*5.6);
+  x.font=font;x.fillStyle=m.color;x.fillText(m.text,0,m.size*4.2);return t;
+}
+function paint(){
+  g.drawImage(base,0,0);
+  const s=vp.scale;
+  for(const m of [...pages[cur].marks,...(live?[live]:[])]){
+    g.save();
+    if(m.type==='text'){
+      const [x,y]=vp.convertToViewportPoint(...m.at),t=textImage(m);
+      g.translate(x,y);g.rotate((pages[cur].rot-m.angle)*Math.PI/180);
+      g.drawImage(t,0,-t.height/4*s,t.width/4*s,t.height/4*s);
+    }else{
+      g.strokeStyle=m.color;g.lineWidth=m.width*s;g.globalAlpha=m.alpha;g.lineCap=g.lineJoin='round';
+      g.beginPath();m.pts.forEach((p,i)=>g[i?'lineTo':'moveTo'](...vp.convertToViewportPoint(...p)));g.stroke();
+    }
+    g.restore();
+  }
+}
+const point=e=>{const r=c.getBoundingClientRect();return vp.convertToPdfPoint((e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height)};
+function commit(m){const pg=pages[cur];pg.marks.push(m);hist.push(pg);paint()}
+c.onpointerdown=async e=>{
+  if(!vp||tool==='move')return;
+  if(tool==='text'){
+    const text=$('text').value.trim();
+    if(!text){say('Type your text in the box first.');return}
+    const at=point(e),n=pages.reduce((t,p)=>t+p.marks.filter(m=>m.type==='text').length,0);
+    try{if(!await within('text_insert',n+1)){upgrade('You have reached the free text limit for this document.');return}}
+    catch(x){say('Could not check your plan. Try again.');return}
+    commit({type:'text',text,at,size:+$('size').value,color:$('color').value,angle:pages[cur].rot});return;
+  }
+  c.setPointerCapture(e.pointerId);
+  const set={pen:[$('color').value,1.8,1],hi:['#ffe100',14,.4],white:['#ffffff',16,1]}[tool];
+  const p=point(e);live={type:'line',color:set[0],width:set[1],alpha:set[2],pts:[p,p]};paint();
+};
+c.onpointermove=e=>{if(live){live.pts.push(point(e));paint()}};
+c.onpointerup=c.onpointercancel=()=>{if(live){const m=live;live=null;commit(m)}};
+$('tools').onclick=e=>{
+  const t=e.target.dataset.t;if(!t)return;
+  tool=t;c.style.touchAction=t==='move'?'auto':'none';
+  $('tools').querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed',b===e.target));
+  if(t==='white')say('Cover hides content visually only. The original text is still in the file, so don’t use it on private details.');
+};
+$('prev').onclick=()=>{if(cur>0){cur--;show()}};
+$('next').onclick=()=>{if(cur<pages.length-1){cur++;show()}};
+$('undo').onclick=()=>{const pg=hist.pop();if(!pg)return;pg.marks.pop();if(pages.includes(pg)){cur=pages.indexOf(pg);show()}};
+$('rot').onclick=()=>{if(pages[cur]){pages[cur].rot=(pages[cur].rot+90)%360;show()}};
+function shift(d){const j=cur+d;if(!pages[cur]||!pages[j])return;[pages[cur],pages[j]]=[pages[j],pages[cur]];cur=j;show()}
+$('up').onclick=()=>shift(-1);$('down').onclick=()=>shift(1);
+let armed=0;
+$('del').onclick=()=>{
+  if(!pages[cur])return;
+  if(Date.now()-armed>3000){armed=Date.now();say('Tap “Delete page” again to remove this page.');return}
+  armed=0;pages.splice(cur,1);cur=Math.max(0,Math.min(cur,pages.length-1));say('Page deleted.');show();
+};
+$('save').onclick=async()=>{
+  if(!pages.length){say('Open a PDF first.');return}
+  say('Preparing your PDF…');
+  try{
+    const {PDFDocument,degrees,rgb,LineCapStyle}=PDFLib,out=await PDFDocument.create();
+    const col=h=>rgb(...[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255));
+    const {data:{user}}=await db.auth.getUser();
+    const me=await db.from('profiles').select('pro_until').eq('id',user.id).single();
+    if(me.error)throw me.error;
+    const pro=new Date(me.data.pro_until)>new Date();
+    for(const pg of pages){
+      const [page]=await out.copyPages(pg.lib,[pg.i]);out.addPage(page);
+      page.setRotation(degrees(pg.rot));
+      if(!pro){const box=page.getCropBox();page.drawText('Made with PDFPro',{x:box.x+12,y:box.y+12,size:10,opacity:.5})}
+      for(const m of pg.marks){
+        if(m.type==='text'){
+          const t=textImage(m),img=await out.embedPng(t.toDataURL()),a=m.angle*Math.PI/180,d=m.size*.35;
+          page.drawImage(img,{x:m.at[0]+d*Math.sin(a),y:m.at[1]-d*Math.cos(a),width:t.width/4,height:t.height/4,rotate:degrees(m.angle)});
+        }else{
+          const xy=p=>({x:p[0],y:p[1]});
+          if(m.alpha<1){
+            // one path, so the highlight doesn't darken where segments overlap
+            const path=m.pts.map((p,i)=>(i?'L':'M')+p[0]+' '+(-p[1])).join(' ');
+            page.drawSvgPath(path,{x:0,y:0,borderColor:col(m.color),borderWidth:m.width,borderOpacity:m.alpha,borderLineCap:LineCapStyle.Round});
+          }else for(let i=1;i<m.pts.length;i++)page.drawLine({start:xy(m.pts[i-1]),end:xy(m.pts[i]),thickness:m.width,color:col(m.color),lineCap:LineCapStyle.Round});
+        }
+      }
+    }
+    const data=new Blob([await out.save()],{type:'application/pdf'});
+    const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=name;a.click();
+    say('Saved '+name+'.');
+  }catch(e){say('The file wasn’t saved. Tap Save PDF to try again.')}
+};
+</script>
+</body>
+</html>
